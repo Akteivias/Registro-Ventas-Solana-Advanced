@@ -1,5 +1,5 @@
 /**
- * tests/dia5-browser-devnet.ts
+ * tests/verificacion-browser-devnet.ts
  *
  * Opt-in Devnet browser walkthrough using the extension-free loopback signer
  * (tests/helpers/firmante-temporal.ts) and chrome-devtools-mcp@1.13.0 CLI.
@@ -17,7 +17,6 @@
 import '../src/polyfills';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { homedir } from 'node:os';
@@ -32,15 +31,21 @@ import {
 } from '../clients/js/src/generated';
 import { comprobarPrograma } from '../src/solana/seguridad';
 import { enlaceTransaccion } from '../src/solana/tx';
-import { assertExternalPath } from './dia5-devnet';
+import { assertExternalPath } from './verificacion-devnet';
+import {
+  allocateRuntimeDir,
+  CHROME_DEVTOOLS_MCP_PKG,
+  ChromeDevToolsCli,
+  registerSignalCleanup,
+} from './helpers/chrome-devtools-cli';
 import { crearManejadorFirmante } from './helpers/firmante-temporal';
+
+export { allocateRuntimeDir };
 
 const APP_URL = 'http://127.0.0.1:5173/';
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const DEFAULT_AUTHORITY_KEYPAIR = '~/.config/solana/registro-devnet-tester-keypair.json';
 const MIN_BALANCE_LAMPORTS = Math.round(0.03 * LAMPORTS_PER_SOL);
-const CHROME_DEVTOOLS_MCP_PKG = 'chrome-devtools-mcp@1.13.0';
-const MAX_UNIX_SOCKET_BYTES = 103;
 
 export const HISTORICAL_ZERO_AMOUNT_FAILURES = [
   {
@@ -104,24 +109,6 @@ export function buildWalletInitScript(opts: {
   return `(()=>{if(location.origin!=="http://127.0.0.1:5173")return;window.__signCalls=0;const address=${JSON.stringify(opts.address)},publicKey=new Uint8Array(${JSON.stringify(opts.publicKeyBytes)});const account=Object.freeze({address,publicKey,chains:["solana:devnet"],features:["solana:signTransaction"]});let accounts=[];const listeners=new Set();const wallet={version:"1.0.0",name:"Dedicated Devnet Test Wallet",icon:"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiI+PC9zdmc+",chains:["solana:devnet"],get accounts(){return accounts},features:{"standard:connect":{version:"1.0.0",connect:async()=>{accounts=[account];listeners.forEach(f=>f({accounts}));return {accounts}}},"standard:disconnect":{version:"1.0.0",disconnect:async()=>{accounts=[];listeners.forEach(f=>f({accounts}))}},"standard:events":{version:"1.0.0",on:(event,f)=>{if(event==="change")listeners.add(f);return()=>listeners.delete(f)}},"solana:signTransaction":{version:"1.0.0",supportedTransactionVersions:["legacy",0],signTransaction:async(...inputs)=>{window.__signCalls+=1;if(inputs.length!==1||inputs[0].chain!=="solana:devnet")throw Error("unexpected request");const r=await fetch("http://127.0.0.1:${opts.port}",{method:"POST",headers:{"Content-Type":"application/json","X-Test-Token":${JSON.stringify(opts.token)}},body:JSON.stringify({bytes:Array.from(inputs[0].transaction)})});if(!r.ok)throw Error("test signer refused");const result=await r.json();return [{signedTransaction:new Uint8Array(result.bytes)}]}}}};const register=({register})=>register(wallet);window.addEventListener("wallet-standard:app-ready",e=>register(e.detail));window.dispatchEvent(new CustomEvent("wallet-standard:register-wallet",{detail:register}));})();`;
 }
 
-export function allocateRuntimeDir(baseRoot = join(REPO_ROOT, '.aula', 'r')): string {
-  mkdirSync(baseRoot, { recursive: true });
-  for (let i = 0; i < 32; i++) {
-    const id = randomBytes(1).toString('hex');
-    const dir = join(baseRoot, id);
-    if (existsSync(dir)) continue;
-    const sockPath = join(dir, 'chrome-devtools-mcp', 'server.sock');
-    if (Buffer.byteLength(sockPath, 'utf8') > MAX_UNIX_SOCKET_BYTES) {
-      throw new Error(
-        `Unix socket path exceeds ${MAX_UNIX_SOCKET_BYTES} bytes (${Buffer.byteLength(sockPath, 'utf8')}): ${sockPath}`,
-      );
-    }
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    return dir;
-  }
-  throw new Error(`Could not allocate free runtime directory under ${baseRoot}`);
-}
-
 export function formatRecoveryReport(info: {
   biz: string;
   authorityPubkey: string;
@@ -147,134 +134,6 @@ export function formatRecoveryReport(info: {
     'Action: reconcile getSignatureStatuses(sigs, { searchTransactionHistory: true }) and PDA state before starting a new run.',
   );
   return lines.join('\n');
-}
-
-class ChromeDevTools113Cli {
-  private readonly useGlobalBin: boolean;
-  readonly runtimeDir: string;
-
-  constructor(runtimeDir: string) {
-    this.runtimeDir = runtimeDir;
-    let hasGlobal113 = false;
-    try {
-      const ver = execFileSync('chrome-devtools', ['--version'], {
-        encoding: 'utf8',
-        timeout: 5000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
-      hasGlobal113 = ver === '1.13.0';
-    } catch {
-      hasGlobal113 = false;
-    }
-    this.useGlobalBin = hasGlobal113;
-  }
-
-  private runCli(subcommand: string, args: string[] = []): string {
-    const cmd = this.useGlobalBin ? 'chrome-devtools' : 'npx';
-    const fullArgs = this.useGlobalBin
-      ? [subcommand, ...args]
-      : ['-p', CHROME_DEVTOOLS_MCP_PKG, 'chrome-devtools', subcommand, ...args];
-    try {
-      return execFileSync(cmd, fullArgs, {
-        encoding: 'utf8',
-        timeout: 45000,
-        env: { ...process.env, NODE_NO_WARNINGS: '1', XDG_RUNTIME_DIR: this.runtimeDir },
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`chrome-devtools (${CHROME_DEVTOOLS_MCP_PKG}) [${subcommand}] failed: ${msg}`);
-    }
-  }
-
-  status(): 'running' | 'stopped' {
-    const out = this.runCli('status');
-    if (out.includes('daemon is running')) return 'running';
-    if (out.includes('not running')) return 'stopped';
-    throw new Error(`Unexpected chrome-devtools status output: ${out}`);
-  }
-
-  startIsolated(): string {
-    return this.runCli('start', ['--isolated']);
-  }
-
-  stop(): void {
-    try {
-      this.runCli('stop');
-    } catch {
-      // Best-effort cleanup of this run's owned daemon
-    }
-  }
-
-  newPage(url: string): number {
-    const out = this.runCli('new_page', [url]);
-    const lines = out.split('\n');
-    for (const line of lines) {
-      if (line.includes('[selected]')) {
-        const m = line.match(/^(\d+):/);
-        if (m) return Number(m[1]);
-      }
-    }
-    const matches = [...out.matchAll(/^(\d+):/gm)];
-    if (matches.length > 0) return Number(matches[matches.length - 1][1]);
-    throw new Error(`Could not determine pageId from new_page output:\n${out}`);
-  }
-
-  navigatePage(pageId: number, url: string, initScript?: string): string {
-    const args = [String(pageId), '--type', 'url', '--url', url];
-    if (initScript) args.push('--initScript', initScript);
-    return this.runCli('navigate_page', args);
-  }
-
-  takeSnapshot(pageId: number): string {
-    return this.runCli('take_snapshot', [String(pageId)]);
-  }
-
-  fill(pageId: number, uid: string, value: string): string {
-    return this.runCli('fill', [String(pageId), uid, value]);
-  }
-
-  click(pageId: number, uid: string): string {
-    return this.runCli('click', [String(pageId), uid]);
-  }
-
-  evaluateScript(pageId: number, fnSource: string): string {
-    return this.runCli('evaluate_script', [fnSource, '--pageId', String(pageId)]);
-  }
-
-  resizePage(pageId: number, width: number, height: number): string {
-    return this.runCli('resize_page', [String(pageId), String(width), String(height)]);
-  }
-
-  screencastStart(pageId: number, filePath: string): string {
-    return this.runCli('screencast_start', [String(pageId), '--filePath', filePath]);
-  }
-
-  screencastStop(pageId: number): string {
-    return this.runCli('screencast_stop', [String(pageId)]);
-  }
-
-  findUid(snapshot: string, label: string | RegExp, role?: string): string {
-    for (const line of snapshot.split('\n')) {
-      if (role && !line.includes(role)) continue;
-      const matches = typeof label === 'string' ? line.includes(label) : label.test(line);
-      if (matches) {
-        const m = line.match(/uid=([^\s]+)/);
-        if (m) return m[1];
-      }
-    }
-    throw new Error(`Element matching "${label}" (role: ${role || 'any'}) not found in snapshot.`);
-  }
-
-  findFormButton(snapshot: string, label: string): string {
-    const lines = snapshot.split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].includes('button') && lines[i].includes(`"${label}"`)) {
-        const m = lines[i].match(/uid=([^\s]+)/);
-        if (m) return m[1];
-      }
-    }
-    throw new Error(`Form submit button matching "${label}" not found.`);
-  }
 }
 
 async function isViteListening(): Promise<boolean> {
@@ -306,7 +165,7 @@ async function ensureViteServer(): Promise<ChildProcess> {
 }
 
 async function waitConfirmUi(
-  cli: ChromeDevTools113Cli,
+  cli: ChromeDevToolsCli,
   pageId: number,
   expectedText: string,
   timeoutMs = 45000,
@@ -343,7 +202,7 @@ async function reconcileStageSignature(
   throw new Error(`Timeout reconciling signature ${sig}; inspect Explorer before retrying.`);
 }
 
-function readSignCalls(cli: ChromeDevTools113Cli, pageId: number): number {
+function readSignCalls(cli: ChromeDevToolsCli, pageId: number): number {
   const out = cli.evaluateScript(pageId, '() => ({ signCalls: window.__signCalls ?? -1 })');
   const m = out.match(/"signCalls"\s*:\s*(\d+)/);
   if (!m) throw new Error(`Failed to read window.__signCalls: ${out}`);
@@ -351,7 +210,7 @@ function readSignCalls(cli: ChromeDevTools113Cli, pageId: number): number {
 }
 
 async function checkZeroAmountBlocked(
-  cli: ChromeDevTools113Cli,
+  cli: ChromeDevToolsCli,
   pageId: number,
   spec: { tab: string; amountLabel: string; submit: string; includeDesc?: boolean },
 ): Promise<string> {
@@ -387,7 +246,7 @@ async function checkZeroAmountBlocked(
 }
 
 async function visitExplorerPage(
-  cli: ChromeDevTools113Cli,
+  cli: ChromeDevToolsCli,
   pageId: number,
   label: string,
   url: string,
@@ -444,7 +303,7 @@ async function main() {
   await manejador.verificarInicio();
 
   const runtimeDir = allocateRuntimeDir();
-  const cli = new ChromeDevTools113Cli(runtimeDir);
+  const cli = new ChromeDevToolsCli(runtimeDir);
   const token = randomBytes(24).toString('hex');
   const capturedSigs = new Map<number, string>();
   let server: Server | null = null;
@@ -452,6 +311,38 @@ async function main() {
   let startedDaemon = false;
   let pageId: number | null = null;
   let recordingStarted = false;
+  let cleaned = false;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (recordingStarted && pageId !== null) {
+      try {
+        cli.screencastStop(pageId);
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+    if (pageId !== null) {
+      try {
+        cli.navigatePage(pageId, 'about:blank');
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+    if (startedDaemon) cli.stop();
+    if (server) server.close();
+    if (viteProc) viteProc.kill('SIGTERM');
+    rmSync(runtimeDir, { recursive: true, force: true });
+  };
+
+  const disposeSignals = registerSignalCleanup((sig) => {
+    if (capturedSigs.size > 0) {
+      console.error('\n' + formatRecoveryReport({ biz, authorityPubkey, pdas: manejador.pdas, statePath, capturedSigs }));
+    }
+    cleanup();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  });
 
   try {
     if (cli.status() !== 'stopped') {
@@ -651,24 +542,8 @@ async function main() {
     console.error('\n' + formatRecoveryReport({ biz, authorityPubkey, pdas: manejador.pdas, statePath, capturedSigs }));
     throw err;
   } finally {
-    if (recordingStarted && pageId !== null) {
-      try {
-        cli.screencastStop(pageId);
-      } catch {
-        // Best-effort cleanup
-      }
-    }
-    if (pageId !== null) {
-      try {
-        cli.navigatePage(pageId, 'about:blank');
-      } catch {
-        // Best-effort cleanup
-      }
-    }
-    if (startedDaemon) cli.stop();
-    if (server) server.close();
-    if (viteProc) viteProc.kill('SIGTERM');
-    rmSync(runtimeDir, { recursive: true, force: true });
+    disposeSignals();
+    cleanup();
   }
 }
 

@@ -5,7 +5,7 @@ Procedimiento operativo estándar para desplegar el programa Anchor en Devnet y 
 ---
 
 ## 1. Activador y Cuándo Usar
-* **Activador:** Validación integral de fin de módulo (Día 5), actualización del IDL/programa en Devnet o verificación de regresión tras cambios en la capa de clientes o frontend.
+* **Activador:** Validación integral del proyecto final, actualización del IDL/programa en Devnet o verificación de regresión tras cambios en la capa de clientes o frontend.
 * **No usar:** Pruebas unitarias rutinarias (usar `npm test` o `npm run verificar` en local sin conexión a red).
 
 ---
@@ -30,17 +30,17 @@ fnm exec --using=24 npm run comprobar:idl
 REQUIRE_ZERO_AMOUNT_IDL=1 fnm exec --using=24 npm run verificar
 git diff --check
 ```
-* **Resultado esperado:** Contrato coherente, `17/17` pruebas unitarias aprobadas en la línea base de entrega (y `18/18` en una observación posterior tras añadir las pruebas offline de `tests/helpers/firmante-temporal.ts`), build de producción en `dist/` completado.
+* **Resultado esperado:** Contrato coherente, la suite completa de pruebas unitarias aprobada, build de producción en `dist/` completado.
 
 ### Paso 2 (Opcional): Compilación sin Despliegue o Despliegue en Devnet
-Para compilar `programa/src/lib.rs` y exportar el `idl.json` sin desplegar (requiere `anchor-cli 1.2.2`, `solana-cli 4.1.2` con `cargo-build-sbf --tools-version v1.57 --arch v3`, `cargo 1.99.1`, `tests/fixtures/registro-Cargo.lock` y red/caché de Cargo para `anchor-lang` rev `33868ffeecdc96803e87cfb27748e9ec1f069eec`):
+Para verificar tipos Rust en la raíz usa `cargo check --offline --locked`. Para compilar `programa/src/lib.rs` y exportar el `idl.json` sin desplegar (requiere `anchor-cli 1.2.2`, `solana-cli 4.1.2` con `cargo-build-sbf --tools-version v1.57 --arch v3`, `cargo 1.99.1`, `Cargo.lock` en la raíz y red/caché de Cargo para `anchor-lang` rev `33868ffeecdc96803e87cfb27748e9ec1f069eec`; el script prepara `programs/registro/` en `--work-dir` para que `anchor idl build` funcione sin alterar `programa/`):
 ```bash
 NO_DNA=1 fnm exec --using=24 node scripts/desplegar-devnet.mjs --solo-build \
   --program-id F4DhinubMRrYQ3zFCKDe8xW4mu8gKFdkXTEKigwKGMht \
   --out-dir .aula/local-runs/solo-build-out \
   --work-dir .aula/local-runs/solo-build-work
 ```
-*(Usa rutas distintas bajo `.aula/local-runs/`: `--out-dir` debe estar vacío o no existir y conserva `registro.so` e `idl.json`; `--work-dir` aloja y limpia la subcarpeta temporal `dia5-devnet-build-*`. Si se omite `--work-dir`, `scripts/desplegar-devnet.mjs` usa `os.tmpdir()`, aunque lo limpia en `finally`. Los hashes de `.so` e `idl.json` corresponden a artefactos distintos y no prueban por sí solos equivalencia byte a byte con el binario desplegado sin `solana program dump`.)*
+*(En modo `--solo-build`, el script utiliza la función auxiliar `withWorkDir` para aislar el directorio temporal: `--out-dir` debe estar vacío o no existir y conserva `registro.so` e `idl.json`; `--work-dir` aloja y limpia la subcarpeta temporal `registro-devnet-build-*`. Si se omite `--work-dir`, se crea bajo `.aula/local-runs/` y se limpia al terminar. Los hashes de `.so` e `idl.json` corresponden a artefactos distintos y no prueban por sí solos equivalencia byte a byte con el binario desplegado sin `solana program dump`.)*
 
 Si el activador incluye desplegar una nueva compilación del programa en Devnet:
 ```bash
@@ -48,6 +48,7 @@ fnm exec --using=24 node scripts/desplegar-devnet.mjs
 # Para actualizar un programa existente sin cambiar su ID:
 # fnm exec --using=24 node scripts/desplegar-devnet.mjs --upgrade
 ```
+* **Comportamiento del workspace en despliegue:** A diferencia de `--solo-build`, el flujo de despliegue completo no invoca `withWorkDir`; crea directamente una carpeta temporal con `mkdtempSync` bajo `.aula/local-runs/` (o bajo `--work-dir` si se proporciona) y la elimina en su cláusula `finally` tras preparar la recuperación y desplegar el buffer.
 * **Requisitos:** Requiere `solana` y `anchor` en `$PATH`, keypairs externos en `~/.config/solana/` (`registro-devnet-tester-keypair.json` y `registro-devnet-program-keypair.json`), y saldo suficiente para renta.
 * **Sincronización:** `scripts/desplegar-devnet.mjs` ya ejecuta la importación atómica del IDL y la regeneración del cliente (`stageIdlImport`). Si importas un IDL externo manualmente, usa:
   ```bash
@@ -66,7 +67,7 @@ fnm exec --using=24 npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 En otra terminal, iniciar la corrida con la variable de autoridad explícita:
 ```bash
 DEVNET_EXPECTED_AUTHORITY=A8dR6DpBnipYr7Rgi3pLA3ARM3sCAocbwvTmcjEfjb8t \
-  fnm exec --using=24 node --import tsx tests/dia5-devnet.ts --pausar
+  fnm exec --using=24 node --import tsx tests/verificacion-devnet.ts --pausar
 ```
 
 #### Checkpoint 1: `[checkpoint:previo-a-rechazo]`

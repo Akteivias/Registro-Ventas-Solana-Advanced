@@ -1,5 +1,5 @@
 /**
- * tests/dia5-browser.ts
+ * tests/verificacion-browser.ts
  *
  * Automated Browser Verification
  * Covers the offline simulated-wallet and public-read browser checks from
@@ -7,21 +7,16 @@
  * without adding heavy dependencies (Playwright/Puppeteer) to package.json.
  */
 
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { createServer } from 'node:http';
-import { randomBytes } from 'node:crypto';
-import { readFileSync, existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Keypair, Connection, PublicKey, Transaction, TransactionInstruction } from '@solana/web3.js';
-import { address, createNoopSigner, AccountRole } from '@solana/kit';
+import { REGISTRO_PROGRAM_ADDRESS } from '../clients/js/src/generated/index.js';
 import {
-  getRegistrarVentaInstruction,
-  getHacerDevolucionInstruction,
-  REGISTRO_PROGRAM_ADDRESS,
-} from '../clients/js/src/generated/index.js';
-import { cadena } from '../src/solana/pdas.js';
-import { assertExternalPath } from './dia5-devnet.js';
+  allocateRuntimeDir,
+  CHROME_DEVTOOLS_MCP_PKG,
+  ChromeDevToolsCli,
+  registerSignalCleanup,
+} from './helpers/chrome-devtools-cli.js';
 
 const APP_URL = 'http://127.0.0.1:5173/';
 const REPO_ROOT = resolve(import.meta.dirname, '..');
@@ -70,106 +65,7 @@ const OFFLINE_WALLET_INIT_SCRIPT = `
 })();
 `;
 
-// --- CHROME DEVTOOLS CLI WRAPPER ---
-const CHROME_DEVTOOLS_MCP_PKG = 'chrome-devtools-mcp@1.0.1';
-
-class ChromeDevToolsCli {
-  private runCli(subcommand: string, args: string[] = []): string {
-    const fullArgs = ['-p', CHROME_DEVTOOLS_MCP_PKG, 'chrome-devtools', subcommand, ...args];
-    try {
-      return execFileSync('npx', fullArgs, {
-        encoding: 'utf8',
-        timeout: 45000,
-        env: { ...process.env, NODE_NO_WARNINGS: '1' },
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`chrome-devtools CLI [${subcommand}] failed: ${msg}`);
-    }
-  }
-
-  status(): boolean {
-    try {
-      const out = this.runCli('status');
-      return out.includes('daemon is running');
-    } catch {
-      return false;
-    }
-  }
-
-  stop(): void {
-    try {
-      this.runCli('stop');
-    } catch {
-      // Ignored if already stopped
-    }
-  }
-
-  newPage(url: string): string {
-    return this.runCli('new_page', [url]);
-  }
-
-  navigatePage(options: { url?: string; initScript?: string }): string {
-    const args: string[] = ['--type', 'url'];
-    if (options.url) args.push('--url', options.url);
-    if (options.initScript) args.push('--initScript', options.initScript);
-    return this.runCli('navigate_page', args);
-  }
-
-  takeSnapshot(): string {
-    return this.runCli('take_snapshot');
-  }
-
-  fill(uid: string, value: string): string {
-    return this.runCli('fill', [uid, value]);
-  }
-
-  click(uid: string): string {
-    return this.runCli('click', [uid]);
-  }
-
-  evaluateScript(fnSource: string): string {
-    return this.runCli('evaluate_script', [fnSource]);
-  }
-
-  findUid(snapshot: string, label: string | RegExp, role?: string): string {
-    const lines = snapshot.split('\n');
-    for (const line of lines) {
-      if (role && !line.includes(role)) continue;
-      const matches = typeof label === 'string' ? line.includes(label) : label.test(line);
-      if (matches) {
-        const m = line.match(/uid=([^\s]+)/);
-        if (m) return m[1];
-      }
-    }
-    throw new Error(`Element matching "${label}" (role: ${role || 'any'}) not found in snapshot.`);
-  }
-
-  findFormButton(snapshot: string, label: string): string {
-    const lines = snapshot.split('\n');
-    let insideForm = false;
-    for (const line of lines) {
-      if (line.includes('form')) insideForm = true;
-      if (insideForm && line.includes('button') && line.includes(`"${label}"`)) {
-        const m = line.match(/uid=([^\s]+)/);
-        if (m) return m[1];
-      }
-    }
-    // Fallback: reverse search for the button inside the active panel
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i];
-      if (line.includes('button') && line.includes(`"${label}"`)) {
-        const m = line.match(/uid=([^\s]+)/);
-        if (m) return m[1];
-      }
-    }
-    throw new Error(`Form submit button matching "${label}" not found.`);
-  }
-
-  hasText(snapshot: string, text: string | RegExp): boolean {
-    return typeof text === 'string' ? snapshot.includes(text) : text.test(snapshot);
-  }
-}
+// --- CHROME DEVTOOLS CLI WRAPPER (shared 1.13.0 with XDG_RUNTIME_DIR isolation) ---
 
 // --- VITE SERVER PROBE & LIFECYCLE ---
 async function isViteListening(): Promise<boolean> {
@@ -207,30 +103,30 @@ async function ensureViteServer(): Promise<ChildProcess | null> {
 }
 
 // --- SUITE 1: OFFLINE SIMULATED WALLET & BOUNDARIES ---
-async function runOfflineWalletSuite(cli: ChromeDevToolsCli): Promise<void> {
+async function runOfflineWalletSuite(cli: ChromeDevToolsCli): Promise<number> {
   console.log('\n--- [Suite 1] Offline Simulated Wallet & Boundary Validation ---');
 
   // 1. Open new page and navigate with initScript
   console.log('1. Navigating with Offline Test Wallet initScript...');
-  cli.newPage('about:blank');
-  cli.navigatePage({ url: APP_URL, initScript: OFFLINE_WALLET_INIT_SCRIPT });
+  const pageId = cli.newPage('about:blank');
+  cli.navigatePage(pageId, APP_URL, OFFLINE_WALLET_INIT_SCRIPT);
   await new Promise((r) => setTimeout(r, 1200));
 
-  let snapshot = cli.takeSnapshot();
+  let snapshot = cli.takeSnapshot(pageId);
 
   // 2. Connect Offline Test Wallet
   console.log('2. Connecting Offline Test Wallet...');
   if (cli.hasText(snapshot, 'Conectar wallet')) {
     const connectUid = cli.findUid(snapshot, 'Conectar wallet', 'button');
-    cli.click(connectUid);
+    cli.click(pageId, connectUid);
     await new Promise((r) => setTimeout(r, 600));
-    snapshot = cli.takeSnapshot();
+    snapshot = cli.takeSnapshot(pageId);
 
     if (cli.hasText(snapshot, 'Offline Test Wallet')) {
       const walletItemUid = cli.findUid(snapshot, 'Offline Test Wallet', 'button');
-      cli.click(walletItemUid);
+      cli.click(pageId, walletItemUid);
       await new Promise((r) => setTimeout(r, 800));
-      snapshot = cli.takeSnapshot();
+      snapshot = cli.takeSnapshot(pageId);
     }
   }
 
@@ -242,16 +138,16 @@ async function runOfflineWalletSuite(cli: ChromeDevToolsCli): Promise<void> {
 
   // Ensure autoridad textbox has the connected wallet address
   const authUid = cli.findUid(snapshot, 'Dirección de la autoridad', 'textbox');
-  cli.fill(authUid, '61mKpgKTsuBpSVrX3o2GtuXkLtcrwFkCSH9gnYVFnUTW');
+  cli.fill(pageId, authUid, '61mKpgKTsuBpSVrX3o2GtuXkLtcrwFkCSH9gnYVFnUTW');
   await new Promise((r) => setTimeout(r, 400));
-  snapshot = cli.takeSnapshot();
+  snapshot = cli.takeSnapshot(pageId);
 
   // 3. Click "Crear registro" form submit button -> Verify rejection message
   console.log('3. Testing signature cancellation on "Crear registro"...');
   const crearRegistroBtnUid = cli.findFormButton(snapshot, 'Crear registro');
-  cli.click(crearRegistroBtnUid);
+  cli.click(pageId, crearRegistroBtnUid);
   await new Promise((r) => setTimeout(r, 1200));
-  snapshot = cli.takeSnapshot();
+  snapshot = cli.takeSnapshot(pageId);
 
   if (!cli.hasText(snapshot, 'La firma fue cancelada en la wallet')) {
     throw new Error('Expected cancellation alert not found after clicking Crear registro.');
@@ -261,9 +157,9 @@ async function runOfflineWalletSuite(cli: ChromeDevToolsCli): Promise<void> {
   // 4. Test "Eliminar cliente" boundary validations
   console.log('4. Navigating to "Eliminar cliente" tab...');
   const eliminarTabUid = cli.findUid(snapshot, 'Eliminar cliente', 'button');
-  cli.click(eliminarTabUid);
+  cli.click(pageId, eliminarTabUid);
   await new Promise((r) => setTimeout(r, 600));
-  snapshot = cli.takeSnapshot();
+  snapshot = cli.takeSnapshot(pageId);
 
   // Test ID 0 -> boundary rejection
   console.log('5. Testing invalid customer ID "0" boundary validation...');
@@ -274,11 +170,11 @@ async function runOfflineWalletSuite(cli: ChromeDevToolsCli): Promise<void> {
   } catch {
     idInputUid = cli.findUid(snapshot, 'ID del cliente', 'textbox');
   }
-  cli.fill(idInputUid, '0');
+  cli.fill(pageId, idInputUid, '0');
   const submitEliminarUid = cli.findFormButton(snapshot, 'Eliminar cliente');
-  cli.click(submitEliminarUid);
+  cli.click(pageId, submitEliminarUid);
   await new Promise((r) => setTimeout(r, 600));
-  snapshot = cli.takeSnapshot();
+  snapshot = cli.takeSnapshot(pageId);
   if (cli.hasText(snapshot, 'La firma fue cancelada en la wallet')) {
     throw new Error('Boundary validation failed: form was submitted with invalid customer ID 0');
   }
@@ -286,10 +182,10 @@ async function runOfflineWalletSuite(cli: ChromeDevToolsCli): Promise<void> {
 
   // Test ID 1 -> wallet cancellation
   console.log('6. Testing customer ID "1" wallet cancellation...');
-  cli.fill(idInputUid, '1');
-  cli.click(submitEliminarUid);
+  cli.fill(pageId, idInputUid, '1');
+  cli.click(pageId, submitEliminarUid);
   await new Promise((r) => setTimeout(r, 1200));
-  snapshot = cli.takeSnapshot();
+  snapshot = cli.takeSnapshot(pageId);
 
   if (!cli.hasText(snapshot, 'La firma fue cancelada en la wallet')) {
     throw new Error('Expected cancellation alert not found after submitting Eliminar cliente with ID 1.');
@@ -302,17 +198,17 @@ async function runOfflineWalletSuite(cli: ChromeDevToolsCli): Promise<void> {
     { tab: 'Corregir importe', amountLabel: 'Nuevo importe', submit: 'Corregir importe' },
   ]) {
     console.log(`7. Testing "${spec.tab}" monto = 0 HTML5 rangeUnderflow + positive control (monto = 1)...`);
-    cli.click(cli.findUid(snapshot, spec.tab, 'button'));
+    cli.click(pageId, cli.findUid(snapshot, spec.tab, 'button'));
     await new Promise((r) => setTimeout(r, 500));
-    snapshot = cli.takeSnapshot();
+    snapshot = cli.takeSnapshot(pageId);
 
     const idUid = cli.findUid(snapshot, 'ID del cliente', 'spinbutton');
-    cli.fill(idUid, '1');
+    cli.fill(pageId, idUid, '1');
     const skuUid = cli.findUid(snapshot, 'SKU', 'textbox');
-    cli.fill(skuUid, 'CAF01');
+    cli.fill(pageId, skuUid, 'CAF01');
     if (spec.tab === 'Registrar venta') {
       const descUid = cli.findUid(snapshot, 'Descripción', 'textbox');
-      cli.fill(descUid, 'Cafe americano');
+      cli.fill(pageId, descUid, 'Cafe americano');
     }
 
     let amountUid: string;
@@ -321,14 +217,15 @@ async function runOfflineWalletSuite(cli: ChromeDevToolsCli): Promise<void> {
     } catch {
       amountUid = cli.findUid(snapshot, spec.amountLabel, 'textbox');
     }
-    cli.fill(amountUid, '0');
-    const beforeZero = cli.evaluateScript('() => ({ signCalls: window.__offlineSignCalls || 0 })');
+    cli.fill(pageId, amountUid, '0');
+    const beforeZero = cli.evaluateScript(pageId, '() => ({ signCalls: window.__offlineSignCalls || 0 })');
     const submitUid = cli.findFormButton(snapshot, spec.submit);
-    cli.click(submitUid);
+    cli.click(pageId, submitUid);
     await new Promise((r) => setTimeout(r, 500));
-    snapshot = cli.takeSnapshot();
+    snapshot = cli.takeSnapshot(pageId);
 
     const zeroEval = cli.evaluateScript(
+      pageId,
       `() => { const el = Array.from(document.querySelectorAll('form input[type="number"]')).find((i) => i.min === '1' && i.max === '4294967295'); return { value: el?.value ?? null, valid: el?.validity?.valid ?? null, rangeUnderflow: el?.validity?.rangeUnderflow ?? null, min: el?.min ?? null, signCalls: window.__offlineSignCalls || 0 }; }`,
     );
     const beforeCalls = Number(beforeZero.match(/"signCalls"\s*:\s*(\d+)/)?.[1] ?? '-1');
@@ -339,44 +236,46 @@ async function runOfflineWalletSuite(cli: ChromeDevToolsCli): Promise<void> {
     console.log(`✔ ${spec.tab} monto=0 blocked by HTML5 min="1" (rangeUnderflow=true, signCalls unchanged=${afterZeroCalls}).`);
 
     // Positive control: same completed form with amount 1 reaches the simulated wallet
-    cli.fill(amountUid, '1');
-    cli.click(submitUid);
+    cli.fill(pageId, amountUid, '1');
+    cli.click(pageId, submitUid);
     await new Promise((r) => setTimeout(r, 1200));
-    snapshot = cli.takeSnapshot();
-    const posEval = cli.evaluateScript('() => ({ signCalls: window.__offlineSignCalls || 0 })');
+    snapshot = cli.takeSnapshot(pageId);
+    const posEval = cli.evaluateScript(pageId, '() => ({ signCalls: window.__offlineSignCalls || 0 })');
     const afterPosCalls = Number(posEval.match(/"signCalls"\s*:\s*(\d+)/)?.[1] ?? '-1');
     if (afterPosCalls !== beforeCalls + 1 || !cli.hasText(snapshot, 'La firma fue cancelada en la wallet')) {
       throw new Error(`${spec.tab} positive control (monto=1) did not reach simulated wallet: ${posEval}`);
     }
     console.log(`✔ ${spec.tab} monto=1 positive control reached simulated wallet (signCalls=${afterPosCalls}).`);
   }
+
+  return pageId;
 }
 
 // --- SUITE 2: COORDINATED DEVNET READ OBSERVATION ---
-async function runReadObservationSuite(cli: ChromeDevToolsCli, businessName?: string, authorityPubkey?: string): Promise<void> {
+async function runReadObservationSuite(cli: ChromeDevToolsCli, pageId: number, businessName?: string, authorityPubkey?: string): Promise<void> {
   console.log('\n--- [Suite 2] Public Read Observation ---');
 
   const biz = businessName || 'DevnetD5-og2vqf';
   const auth = authorityPubkey || 'A8dR6DpBnipYr7Rgi3pLA3ARM3sCAocbwvTmcjEfjb8t';
 
   console.log(`1. Navigating to ${APP_URL} for clean public query...`);
-  cli.navigatePage({ url: APP_URL });
+  cli.navigatePage(pageId, APP_URL);
   await new Promise((r) => setTimeout(r, 1200));
 
-  let snapshot = cli.takeSnapshot();
+  let snapshot = cli.takeSnapshot(pageId);
 
   console.log(`2. Querying business "${biz}" with authority "${auth}"...`);
   const nombreUid = cli.findUid(snapshot, 'Nombre exacto del negocio', 'textbox');
-  cli.fill(nombreUid, biz);
+  cli.fill(pageId, nombreUid, biz);
 
   const authUid = cli.findUid(snapshot, 'Dirección de la autoridad', 'textbox');
-  cli.fill(authUid, auth);
+  cli.fill(pageId, authUid, auth);
 
   const consultarUid = cli.findUid(snapshot, 'Consultar registro', 'button');
-  cli.click(consultarUid);
+  cli.click(pageId, consultarUid);
   await new Promise((r) => setTimeout(r, 2000));
 
-  snapshot = cli.takeSnapshot();
+  snapshot = cli.takeSnapshot(pageId);
   if (cli.hasText(snapshot, 'El registro todavía no existe') || cli.hasText(snapshot, 'Clientes y ventas')) {
     console.log('✔ Public RPC query executed and response rendered reactively in UI.');
   } else {
@@ -388,25 +287,55 @@ async function runReadObservationSuite(cli: ChromeDevToolsCli, businessName?: st
 async function main() {
   console.log('======================================================');
   console.log('  Automated Browser Verification (docs/PRUEBAS-AUTOMATIZADAS.md)');
-  console.log('  Driver: Option A (chrome-devtools CLI)');
+  console.log(`  Driver: Option A (${CHROME_DEVTOOLS_MCP_PKG} CLI, isolated XDG_RUNTIME_DIR)`);
   console.log('======================================================');
 
   let viteProc: ChildProcess | null = null;
-  const cli = new ChromeDevToolsCli();
+  const runtimeDir = allocateRuntimeDir();
+  const cli = new ChromeDevToolsCli(runtimeDir);
+  let startedDaemon = false;
+  let pageId: number | null = null;
+  let cleaned = false;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    console.log('\nTearing down owned browser daemon and test server...');
+    if (pageId !== null) {
+      try {
+        cli.navigatePage(pageId, 'about:blank');
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+    if (startedDaemon) {
+      cli.stop();
+    }
+    if (viteProc) {
+      viteProc.kill('SIGTERM');
+      console.log('✔ Vite child process terminated.');
+    }
+    rmSync(runtimeDir, { recursive: true, force: true });
+  };
+
+  const disposeSignals = registerSignalCleanup((sig) => {
+    cleanup();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  });
 
   try {
     viteProc = await ensureViteServer();
 
-    // Ensure daemon is clean
-    if (cli.status()) {
-      cli.stop();
+    if (cli.status() === 'stopped') {
+      cli.startIsolated();
+      startedDaemon = true;
     }
 
     // Run Suite 1
-    await runOfflineWalletSuite(cli);
+    pageId = await runOfflineWalletSuite(cli);
 
     // Run Suite 2
-    await runReadObservationSuite(cli);
+    await runReadObservationSuite(cli, pageId);
 
     console.log('\n======================================================');
     console.log('✔ ALL AUTOMATED BROWSER CHECKS PASSED SUCCESSFULLY!');
@@ -416,12 +345,8 @@ async function main() {
     console.error('\n❌ Browser verification failed:', err instanceof Error ? err.message : String(err));
     process.exitCode = 1;
   } finally {
-    console.log('\nTearing down browser daemon and test server...');
-    cli.stop();
-    if (viteProc) {
-      viteProc.kill('SIGTERM');
-      console.log('✔ Vite child process terminated.');
-    }
+    disposeSignals();
+    cleanup();
   }
 }
 

@@ -14,8 +14,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Connection, Keypair, PublicKey } from '@solana/web3.js';
 import { huellaIdl, validarIdl } from './contrato-idl.mjs';
@@ -25,7 +25,6 @@ const DEFAULT_RPC_URL = 'https://api.devnet.solana.com';
 const DEFAULT_PROGRAM_KEYPAIR = '~/.config/solana/registro-devnet-program-keypair.json';
 const DEFAULT_AUTHORITY_KEYPAIR = '~/.config/solana/registro-devnet-tester-keypair.json';
 const BPF_LOADER_UPGRADEABLE_ID = 'BPFLoaderUpgradeab1e11111111111111111111111';
-const ANCHOR_REV = '33868ffeecdc96803e87cfb27748e9ec1f069eec';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = resolve(dirname(__filename), '..');
@@ -84,6 +83,59 @@ function runCmd(cmd, args, opts = {}) {
   return res;
 }
 
+/**
+ * Resolves an execution environment for SBF compilation and IDL generation.
+ * cargo-build-sbf invokes `cargo +<toolchain>` directives, which require
+ * Rustup-managed Cargo (~/.cargo/bin/cargo). If PATH selects Homebrew or another
+ * non-rustup cargo, cargo fails with `error: no such command: +<toolchain>`.
+ *
+ * This function ensures ~/.cargo/bin is prioritized when present, and verifies
+ * that the resolved `cargo` binary supports toolchain directives, failing early
+ * with a clear actionable prerequisite error if not.
+ */
+export function resolveSbfToolchainEnv(baseEnv = process.env, cargoHomeBin = join(homedir(), '.cargo', 'bin')) {
+  const currentPath = baseEnv.PATH || '';
+
+  let candidatePath = currentPath;
+  if (currentPath && (existsSync(join(cargoHomeBin, 'cargo')) || existsSync(cargoHomeBin))) {
+    const segments = currentPath.split(delimiter).filter(Boolean);
+    if (!segments.includes(cargoHomeBin)) {
+      candidatePath = [cargoHomeBin, ...segments].join(delimiter);
+    } else if (segments[0] !== cargoHomeBin) {
+      candidatePath = [cargoHomeBin, ...segments.filter((s) => s !== cargoHomeBin)].join(delimiter);
+    }
+  }
+
+  const env = { ...baseEnv, PATH: candidatePath };
+
+  const probe = spawnSync('cargo', ['+__sbf_probe__'], {
+    encoding: 'utf8',
+    stdio: 'pipe',
+    env,
+  });
+
+  if (probe.error) {
+    if (probe.error.code === 'ENOENT') {
+      throw new Error(
+        'Prerequisito faltante: No se encontro "cargo" en PATH. Se requiere Rust y Cargo administrados por rustup (~/.cargo/bin) para compilar programas SBF.',
+      );
+    }
+    throw probe.error;
+  }
+
+  const stderr = (probe.stderr || probe.stdout || '').trim();
+  if (stderr.includes('no such command') || stderr.includes('invoke `cargo` through `rustup`')) {
+    throw new Error(
+      `Prerequisito de toolchain SBF no cumplido: El comando "cargo" en PATH no soporta directivas "+toolchain".\n` +
+      `Se detecto un Cargo no administrado por rustup (por ejemplo Homebrew cargo).\n` +
+      `Accion requerida: Instala rustup o asegurate de que ~/.cargo/bin este antes en PATH (ej. export PATH="$HOME/.cargo/bin:$PATH").\n` +
+      `Detalle: ${stderr.split('\n')[0]}`,
+    );
+  }
+
+  return env;
+}
+
 function sha256File(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
@@ -136,82 +188,71 @@ function getToolchainVersion(cmd, args = ['--version']) {
   return (res.stdout || res.stderr || '').trim().split('\n')[0];
 }
 
+export function prepareTempWorkspaceManifests({ rawCargoToml, rawAnchorToml, rawLibRs, programId }) {
+  const cargoMatches = rawCargoToml.match(/^\s*members\s*=\s*\[\s*"programa"\s*\]\s*$/gm) ?? [];
+  if (cargoMatches.length !== 1) {
+    throw new Error(`Cargo.toml debe contener exactamente una linea members = ["programa"] (encontradas: ${cargoMatches.length}).`);
+  }
+  const anchorMatches = rawAnchorToml.match(/^\s*registro\s*=\s*"[^"]*"\s*$/gm) ?? [];
+  if (anchorMatches.length !== 1) {
+    throw new Error(`Anchor.toml debe contener exactamente una declaracion registro = "..." (encontradas: ${anchorMatches.length}).`);
+  }
+  const libMatches = rawLibRs.match(/declare_id!\(\s*"[^"]*"\s*\)/g) ?? [];
+  if (libMatches.length !== 1) {
+    throw new Error(`programa/src/lib.rs debe contener exactamente una macro declare_id!("...") (encontradas: ${libMatches.length}).`);
+  }
+
+  const cargoToml = rawCargoToml.replace(/^\s*members\s*=\s*\[\s*"programa"\s*\]\s*$/m, 'members = ["programs/*"]');
+  const anchorToml = rawAnchorToml.replace(/^\s*registro\s*=\s*"[^"]*"\s*$/m, `registro = "${programId}"`);
+  const libRs = rawLibRs.replace(/declare_id!\(\s*"[^"]*"\s*\)/, `declare_id!("${programId}")`);
+
+  if (!cargoToml.includes('members = ["programs/*"]')) {
+    throw new Error('La copia temporal de Cargo.toml no contiene members = ["programs/*"].');
+  }
+  if (!anchorToml.includes(`registro = "${programId}"`)) {
+    throw new Error(`La copia temporal de Anchor.toml no contiene registro = "${programId}".`);
+  }
+  if (!libRs.includes(`declare_id!("${programId}")`)) {
+    throw new Error(`La copia temporal de lib.rs no contiene declare_id!("${programId}").`);
+  }
+  return { cargoToml, anchorToml, libRs };
+}
+
 function buildOfflineProgramAndIdl(programId, buildDir) {
-  const cargoLockSrc = resolve(REPO_ROOT, 'tests/fixtures/registro-Cargo.lock');
+  const cargoTomlSrc = resolve(REPO_ROOT, 'Cargo.toml');
+  const cargoLockSrc = resolve(REPO_ROOT, 'Cargo.lock');
+  const anchorTomlSrc = resolve(REPO_ROOT, 'Anchor.toml');
+  const programCargoSrc = resolve(REPO_ROOT, 'programa/Cargo.toml');
   const libRsSrc = resolve(REPO_ROOT, 'programa/src/lib.rs');
-  if (!existsSync(cargoLockSrc)) {
-    throw new Error(`Falta ${cargoLockSrc}. Copia tests/fixtures/registro-Cargo.lock primero.`);
+  for (const requiredFile of [cargoTomlSrc, cargoLockSrc, anchorTomlSrc, programCargoSrc, libRsSrc]) {
+    if (!existsSync(requiredFile)) {
+      throw new Error(`Falta archivo del workspace persistente: ${requiredFile}`);
+    }
   }
-  const rawLibRs = readFileSync(libRsSrc, 'utf8');
-  if (!/declare_id!\(\s*""\s*\)/.test(rawLibRs)) {
-    throw new Error('programa/src/lib.rs no contiene declare_id!("") esperado.');
-  }
+  const { cargoToml, anchorToml, libRs } = prepareTempWorkspaceManifests({
+    rawCargoToml: readFileSync(cargoTomlSrc, 'utf8'),
+    rawAnchorToml: readFileSync(anchorTomlSrc, 'utf8'),
+    rawLibRs: readFileSync(libRsSrc, 'utf8'),
+    programId,
+  });
 
   const programDir = join(buildDir, 'programs', 'registro');
   mkdirSync(join(programDir, 'src'), { recursive: true });
-  writeFileSync(
-    join(buildDir, 'Cargo.toml'),
-    `[workspace]
-members = ["programs/*"]
-resolver = "2"
-
-[profile.release]
-overflow-checks = true
-`,
-  );
-  writeFileSync(
-    join(programDir, 'Cargo.toml'),
-    `[package]
-name = "registro"
-version = "0.1.0"
-edition = "2021"
-
-[lib]
-crate-type = ["cdylib", "lib"]
-name = "registro"
-
-[features]
-default = []
-cpi = ["no-entrypoint"]
-no-entrypoint = []
-no-idl = []
-no-log-ix-name = []
-idl-build = ["anchor-lang/idl-build"]
-
-[dependencies]
-anchor-lang = { git = "https://github.com/otter-sec/anchor", rev = "${ANCHOR_REV}" }
-`,
-  );
-  writeFileSync(
-    join(buildDir, 'Anchor.toml'),
-    `[toolchain]
-anchor_version = "1.2.2"
-
-[features]
-resolution = true
-skip-lint = false
-
-[programs.devnet]
-registro = "${programId}"
-
-[provider]
-cluster = "devnet"
-wallet = "~/.config/solana/id.json"
-`,
-  );
+  writeFileSync(join(buildDir, 'Cargo.toml'), cargoToml);
   cpSync(cargoLockSrc, join(buildDir, 'Cargo.lock'));
-  writeFileSync(
-    join(programDir, 'src', 'lib.rs'),
-    rawLibRs.replace(/declare_id!\(\s*""\s*\)/, `declare_id!("${programId}")`),
-  );
+  cpSync(programCargoSrc, join(programDir, 'Cargo.toml'));
+  writeFileSync(join(buildDir, 'Anchor.toml'), anchorToml);
+  writeFileSync(join(programDir, 'src', 'lib.rs'), libRs);
+
+  const sbfEnv = resolveSbfToolchainEnv(process.env);
 
   runCmd(
     'cargo-build-sbf',
     ['--manifest-path', 'programs/registro/Cargo.toml', '--tools-version', 'v1.57', '--arch', 'v3', '--sbf-out-dir', 'target/deploy', '--', '--locked'],
-    { cwd: buildDir },
+    { cwd: buildDir, env: sbfEnv },
   );
   const tempIdlPath = join(buildDir, 'idl.json');
-  runCmd('anchor', ['idl', 'build', '-o', tempIdlPath, '--', '--locked'], { cwd: programDir });
+  runCmd('anchor', ['idl', 'build', '-o', tempIdlPath, '--', '--locked'], { cwd: programDir, env: sbfEnv });
 
   const soPath = join(buildDir, 'target', 'deploy', 'registro.so');
   if (!existsSync(soPath)) {
@@ -230,13 +271,15 @@ wallet = "~/.config/solana/id.json"
 }
 
 /**
- * Stages IDL import and client generation in an isolated `/tmp` directory,
+ * Stages IDL import and client generation in an isolated `.aula/local-runs` directory,
  * backs up the 5 repository target artifacts (including `.aula/idl-codama.json`),
  * applies the staged outputs, runs `verificar-contrato.mjs`, and rolls back all
  * 5 targets on any failure.
  */
 export function stageIdlImport({ repoRoot = REPO_ROOT, idlPath, programId, backupDir, postApplyHook }) {
-  const stageDir = mkdtempSync(join(tmpdir(), 'dia5-idl-stage-'));
+  const runsRoot = resolve(repoRoot, '.aula', 'local-runs');
+  mkdirSync(runsRoot, { recursive: true });
+  const stageDir = mkdtempSync(join(runsRoot, 'registro-idl-stage-'));
   try {
     const copyPairs = [
       'package.json',
@@ -375,8 +418,8 @@ function assertEmptyOrNewDir(targetPath) {
 }
 
 /**
- * Creates a run-owned `dia5-devnet-build-*` child directory inside `workDirArg`
- * (or `tmpdir()` when omitted) and removes only that child directory in `finally`,
+ * Creates a run-owned `registro-devnet-build-*` child directory inside `workDirArg`
+ * (or `.aula/local-runs/` when omitted) and removes only that child directory in `finally`,
  * leaving any caller-owned `workDirArg` and its pre-existing contents intact.
  */
 export function withWorkDir(workDirArg, fn) {
@@ -384,9 +427,11 @@ export function withWorkDir(workDirArg, fn) {
   if (workDirArg) {
     const workRoot = resolve(workDirArg);
     mkdirSync(workRoot, { recursive: true });
-    buildDir = mkdtempSync(join(workRoot, 'dia5-devnet-build-'));
+    buildDir = mkdtempSync(join(workRoot, 'registro-devnet-build-'));
   } else {
-    buildDir = mkdtempSync(join(tmpdir(), 'dia5-devnet-build-'));
+    const runsRoot = resolve(REPO_ROOT, '.aula', 'local-runs');
+    mkdirSync(runsRoot, { recursive: true });
+    buildDir = mkdtempSync(join(runsRoot, 'registro-devnet-build-'));
   }
   try {
     return fn(buildDir);
@@ -471,7 +516,11 @@ async function main() {
     }
   }
 
-  const buildDir = mkdtempSync(join(tmpdir(), 'dia5-devnet-build-'));
+  const runsRoot = resolve(REPO_ROOT, '.aula', 'local-runs');
+  mkdirSync(runsRoot, { recursive: true });
+  const buildDir = workDirArg
+    ? mkdtempSync(join(resolve(workDirArg), 'registro-devnet-build-'))
+    : mkdtempSync(join(runsRoot, 'registro-devnet-build-'));
   let recoveryDir;
   let bufferPubkey;
   try {
