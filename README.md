@@ -12,7 +12,7 @@ Forma parte del **Solana Engineering Track: Advanced** de WayLearn. Aquí conect
 - **Base del Día 5 y aporte funcional:** Conserva la baja de clientes sin ventas activas (`eliminar_cliente`, manteniendo `id_counter`) y añade validación en cadena de montos positivos (`monto > 0` en `registrar_venta` y `nuevo_monto > 0` en `cambiar_monto` mediante `Errores::MontoInvalido`, `6004` / `0x1774`).
 - **Artefactos entregados:** [programa Rust](./programa/src/lib.rs), [IDL](./idl.json), [configuración de programa](./src/config/programa.json), [cliente generado](./clients/js/src/generated/) y [frontend](./src/).
 - **Programa en Devnet y evidencias:** [`F4DhinubMRrYQ3zFCKDe8xW4mu8gKFdkXTEKigwKGMht`](https://explorer.solana.com/address/F4DhinubMRrYQ3zFCKDe8xW4mu8gKFdkXTEKigwKGMht?cluster=devnet). Consulta [pruebas y evidencias](./docs/PRUEBAS-Y-EVIDENCIAS.md) para los 8 casos guiados, las pruebas de monto cero y el registro de despliegue, y el [runbook de despliegue y verificación](./docs/runbooks/despliegue-y-verificacion-devnet.md) para compilación SBF y operación en Devnet.
-- **Configuración, verificación y recorrido:** [Codespaces](#comenzar-con-codespaces), [ejecución local](#ejecutar-en-tu-computadora), [comandos de prueba](#probar-tus-cambios), recorrido sin extensión ([`PRUEBAS-AUTOMATIZADAS.md`](./docs/PRUEBAS-AUTOMATIZADAS.md)) y guía manual ([`PRUEBAS-MANUALES.md`](./docs/PRUEBAS-MANUALES.md)).
+- **Configuración, verificación y recorrido:** [Codespaces](#comenzar-con-codespaces), [ejecución local](#ejecutar-en-tu-computadora), [comandos de prueba](#probar-tus-cambios), recorrido automatizado sin extensión ([`PRUEBAS-AUTOMATIZADAS.md`](./docs/PRUEBAS-AUTOMATIZADAS.md)) y recorrido manual del revisor ([`PRUEBAS-MANUALES.md`](./docs/PRUEBAS-MANUALES.md)).
 
 > ℹ️ Las pruebas automatizadas de navegador incluidas se realizaron sin extensión de wallet (wallet simulada y firmante local temporal); consulta los límites y la evidencia completa en [`PRUEBAS-Y-EVIDENCIAS.md`](./docs/PRUEBAS-Y-EVIDENCIAS.md) y [`PRUEBAS-AUTOMATIZADAS.md`](./docs/PRUEBAS-AUTOMATIZADAS.md).
 
@@ -135,24 +135,15 @@ El comando comprueba la estructura esperada, importa el IDL y regenera el client
 
 Consulta la [guía de IDL y Playground](./docs/IDL-Y-PLAYGROUND.md) si necesitas revisar la configuración.
 
-## Seguir las sesiones
+## Referencia del taller
 
-El proyecto utiliza el mismo frontend durante ambos días. Puedes elegir el punto de partida con estos comandos:
-
-| Comando | Qué prepara |
-| --- | --- |
-| `npm run clase:dia3` | Pantalla de conexión para explorar wallet, RPC, saldos e IDL. Reserva Registro para el día siguiente. |
-| `npm run clase:dia4` | Pantalla del registro con dos funciones por completar: `crearCliente` y `registrarVenta`. |
-| `npm run clase:resuelto` | Las cinco operaciones implementadas, como referencia para estudiar y contrastar. |
-
-Detén `npm run dev` antes de cambiar de modo y vuelve a iniciarlo al terminar.
-
-> **Guarda tu avance antes de cambiar de modo.** Estos comandos reemplazan `src/solana/acciones.ts`. Los cambios anteriores se respaldan en `.aula/respaldos/`; el IDL y el cliente generado se conservan. Puedes consultar la solución en `materiales/acciones-resuelto.ts.txt` sin reemplazar tu archivo.
+El repositorio conserva en `materiales/` los archivos de ejercicio y solución (`acciones-ejercicio.ts.txt` y `acciones-resuelto.ts.txt`) como referencia pasiva del taller, junto con las ramas históricas `clase/dia3`, `clase/dia4` y `clase/resuelto`. Para editar y verificar [`programa/src/lib.rs`](./programa/src/lib.rs), el proyecto utiliza un workspace persistente de Cargo/Anchor (`Cargo.toml`, `programa/Cargo.toml`, `Cargo.lock` y `Anchor.toml`) compatible con `rust-analyzer` y `cargo check` en la raíz; la compilación SBF y la generación de IDL (`anchor idl build`, que requiere `programs/<nombre>/`) se ejecutan en copias temporales mediante `scripts/desplegar-devnet.mjs` o `scripts/probar-local.mjs`. Quienes solo ejecuten o revisen el frontend no necesitan instalar Rust ni Solana CLI.
 
 ## ¿Dónde está cada cosa?
 
 | Ruta | Qué encontrarás |
 | --- | --- |
+| `programa/`, `Cargo.toml`, `Cargo.lock`, `Anchor.toml` | Workspace persistente de Cargo/Anchor para `rust-analyzer` y `cargo check`; SBF/IDL se compilan en copia aislada. |
 | `src/components/` | Pantallas y formularios de la aplicación. |
 | `src/solana/acciones.ts` | Funciones que conectan los formularios con las instrucciones del programa. |
 | `src/solana/lecturas.ts` | Lectura de Registro, Cliente y Venta. |
@@ -174,10 +165,10 @@ REQUIRE_ZERO_AMOUNT_IDL=1 fnm exec --using=24 npm run verificar
 DEVNET_EXPECTED_AUTHORITY=TU_PUBKEY_DEVNET DEVNET_AUTHORITY_KEYPAIR=~/.config/solana/tu-devnet-tester-keypair.json fnm exec --using=24 npm run verificar:devnet
 fnm exec --using=24 npm run verificar:browser
 DEVNET_EXPECTED_AUTHORITY=TU_PUBKEY_DEVNET DEVNET_AUTHORITY_KEYPAIR=~/.config/solana/tu-devnet-tester-keypair.json fnm exec --using=24 npm run verificar:browser:devnet
-fnm exec --using=24 node scripts/probar-local.mjs
+fnm exec --using=24 npm run verificar:local
 ```
 
-Un revisor independiente puede inspeccionar los enlaces públicos de Devnet Explorer sin wallet y ejecutar `comprobar:idl`, `verificar` (TypeScript, pruebas unitarias y build) y `verificar:browser` (wallet simulada offline, validaciones UI y lectura pública en Devnet) sin llaves privadas. Las escrituras opcionales en Devnet (`verificar:devnet` y `verificar:browser:devnet`, que acepta `--grabar` y `--explorer`) requieren un keypair externo propio con saldo (`>= 0.03 SOL`) y `DEVNET_AUTHORITY_KEYPAIR` / `DEVNET_EXPECTED_AUTHORITY`. `scripts/probar-local.mjs` compila y valida el programa en un validador local efímero. Para los detalles de pruebas automatizadas, compilación SBF sin desplegar (`--solo-build`) y pruebas manuales con extensión, consulta [PRUEBAS-AUTOMATIZADAS.md](./docs/PRUEBAS-AUTOMATIZADAS.md), el [runbook de despliegue](./docs/runbooks/despliegue-y-verificacion-devnet.md) y [PRUEBAS-MANUALES.md](./docs/PRUEBAS-MANUALES.md).
+Un revisor independiente puede inspeccionar los enlaces públicos de Devnet Explorer sin wallet y ejecutar `comprobar:idl`, `verificar` (TypeScript, pruebas unitarias y build) y `verificar:browser` (wallet simulada offline, validaciones UI y lectura pública en Devnet) sin llaves privadas. Las escrituras opcionales en Devnet (`verificar:devnet` y `verificar:browser:devnet`, que acepta `--grabar` y `--explorer`) requieren un keypair externo propio con saldo (`>= 0.03 SOL`) y `DEVNET_AUTHORITY_KEYPAIR` / `DEVNET_EXPECTED_AUTHORITY`. `npm run verificar:local` (`scripts/probar-local.mjs`) compila y valida el programa en un validador local efímero. Para los detalles de pruebas automatizadas, compilación SBF sin desplegar (`--solo-build`) y el recorrido manual sin extensión, consulta [PRUEBAS-AUTOMATIZADAS.md](./docs/PRUEBAS-AUTOMATIZADAS.md), el [runbook de despliegue](./docs/runbooks/despliegue-y-verificacion-devnet.md) y [PRUEBAS-MANUALES.md](./docs/PRUEBAS-MANUALES.md).
 
 Para tu primera prueba, crea un negocio, agrega un cliente, registra una venta y consulta el resultado. Después prueba corregir el importe, devolver la venta y cancelar una solicitud de firma.
 

@@ -39,14 +39,14 @@ When resolving conflicts or deciding implementation details:
 * `npm run dev`: Starts the local Vite development server on `http://127.0.0.1:5173`.
 * `npm run cliente`: Regenerates `clients/js/src/generated/` from `idl.json` via Codama.
 * `npm test`: Runs test suite (`node --import tsx --test tests/*.test.ts`).
-* `npm run verificar:devnet`: Runs the headless Devnet test (`tests/dia5-devnet.ts`).
-* `npm run verificar:browser`: Runs headless browser verification (`tests/dia5-browser.ts`) via `chrome-devtools` CLI covering simulated Wallet Standard cancellation, boundary validation, and public read observation.
+* `npm run verificar:local`: Performs the isolated local SBF/IDL build, starts an ephemeral local validator, and runs `tests/verificacion-local.ts`.
+* `npm run verificar:devnet`: Runs the headless Devnet test (`tests/verificacion-devnet.ts`).
+* `npm run verificar:browser`: Runs headless browser verification (`tests/verificacion-browser.ts`) via `chrome-devtools` CLI covering simulated Wallet Standard cancellation, boundary validation, and public read observation.
 
 ### Strict Prohibitions
-* **NEVER run `npm run clase:dia3`, `clase:dia4`, or `clase:resuelto` on active branches:** These scripts copy boilerplate templates from `materiales/` and overwrite active implementation files in `src/solana/`.
-* **DO NOT install heavy browser automation frameworks (Playwright, Puppeteer) into package.json:** Browser inspection and automated UI checks are handled externally via Chrome DevTools MCP or `chrome-devtools` CLI (`tests/dia5-browser.ts`).
+* **DO NOT install heavy browser automation frameworks (Playwright, Puppeteer) into package.json:** Browser inspection and automated UI checks are handled externally via Chrome DevTools MCP or `chrome-devtools` CLI (`tests/verificacion-browser.ts`).
 * **DO NOT modify `docs/PRUEBAS-AUTOMATIZADAS.md` during bug-fixing turns:** Treat it as the durable human/agent specification. Never edit it (or soften test assertions) to make a failing test pass; only update it in Phase 3 when the UI contract, protocol, or Devnet evidence intentionally changes.
-* **DO NOT write temporary or test files into `/tmp`:** Keep all files, test fixtures, and scripts inside the repository or the agent scratch directory (`scratch/`). Do not scatter files in global OS temp directories.
+* **DO NOT write temporary or test files into `/tmp`:** Keep all files, test fixtures, and scripts inside the repository (preferring the repository-owned ignored `.aula/local-runs/` directory for transient build/staging runs) or the agent scratch directory (`scratch/`). Do not scatter files in global OS temp directories. This repository intentionally uses repository-owned ignored directories rather than OS temporary storage so artifacts remain traceable, cleanup is scoped to the creating run, and verification is easier to reproduce.
 
 ---
 
@@ -54,7 +54,7 @@ When resolving conflicts or deciding implementation details:
 
 ### Keypair Isolation
 * **Zero Private Keys in Repo:** Private keys, mnemonics, or keypair JSON files MUST NEVER be created inside or committed to the repository.
-* **External Path Enforcement:** All Devnet scripts (`tests/dia5-devnet.ts`, `scripts/desplegar-devnet.mjs`) enforce `assertExternalPath()`, requiring keypair files to reside outside the repository tree (default: `~/.config/solana/registro-devnet-tester-keypair.json`).
+* **External Path Enforcement:** All Devnet scripts (`tests/verificacion-devnet.ts`, `scripts/desplegar-devnet.mjs`) enforce `assertExternalPath()`, requiring keypair files to reside outside the repository tree (default: `~/.config/solana/registro-devnet-tester-keypair.json`).
 * `.gitignore` strictly ignores `*-keypair.json`.
 
 ### Pre-Transaction Validations
@@ -62,7 +62,7 @@ Before broadcasting on-chain transactions:
 1. **Devnet Genesis Check:** Validate that `connection.getGenesisHash()` matches Devnet genesis `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG`.
 2. **Authority & Balance:** Ensure the signer matches `DEVNET_EXPECTED_AUTHORITY` and possesses at least 0.03 SOL (`MIN_BALANCE_LAMPORTS = 30_000_000`) for rent exemption and fees.
 3. **Executable Program:** Confirm that `REGISTRO_PROGRAM_ADDRESS` exists and is marked `executable: true`.
-4. **Preflight Simulation Errors:** A simulated preflight error (e.g., `ClienteConVentas 0x1773/6003`) does not submit a transaction or consume lamports. Account state must remain unchanged.
+4. **Preflight Simulation Safety:** In expected failure cases (e.g., `ClienteConVentas 0x1773/6003`, `NoOwner 0x1770/6000`), the suite observes an RPC `SendTransactionError`, unchanged relevant account snapshots, and unchanged fee-payer balance; therefore it verifies that no transaction landed in the observed run.
 
 ### Solana Developer MCP & Ecosystem Skills
 For any Solana-specific development, debugging, or contract modification, agents MUST prefer the active `solana-mcp` tools and the local skill `.agents/skills/solana-dev/SKILL.md` over model memory:
@@ -88,7 +88,7 @@ Agents verifying browser functionality must use the patterns established in `doc
 ### 1. Coordinated Observation (Node CLI + Chrome DevTools MCP)
 * Run the backend script with the paused flag:
   ```bash
-  DEVNET_EXPECTED_AUTHORITY=<pubkey> fnm exec --using=24 node --import tsx tests/dia5-devnet.ts --pausar
+  DEVNET_EXPECTED_AUTHORITY=<pubkey> fnm exec --using=24 node --import tsx tests/verificacion-devnet.ts --pausar
   ```
 * At each pause checkpoint (`previo-a-rechazo`, `post-rechazo`), use Chrome DevTools MCP (`navigate_page`, `fill`, `click`, `take_snapshot`) to query public account state and verify UI rendering.
 * Do not inject private keys into the browser.
@@ -104,7 +104,7 @@ To balance speed with specification integrity, agents MUST separate specificatio
 2. **Phase 2 (Inner Loop — During Coding):** Run `fnm exec --using=24 npm run verificar:browser` for fast, deterministic regression checks. If an assertion fails, **fix the application code (`src/`)**—never soften test assertions or edit `docs/PRUEBAS-AUTOMATIZADAS.md` to make a failing test pass. Use Chrome DevTools MCP interactively only when debugging an unexpected failure.
 3. **Phase 3 (Documentation Sync — After Completion):**
    * Bug fixes or internal refactors: Leave `docs/PRUEBAS-AUTOMATIZADAS.md` unchanged (zero churn).
-   * Intentional UI, protocol, or Devnet evidence changes: Update `tests/dia5-browser.ts` and `docs/PRUEBAS-AUTOMATIZADAS.md` in the same changeset.
+   * Intentional UI, protocol, or Devnet evidence changes: Update `tests/verificacion-browser.ts` and `docs/PRUEBAS-AUTOMATIZADAS.md` in the same changeset.
 
 ---
 

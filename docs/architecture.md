@@ -34,7 +34,7 @@ flowchart TD
     end
 
     subgraph Verification["Verification & Testing Layer"]
-        HeadlessCLI["Node CLI Test Suite\n(tests/dia5-devnet.ts)"]
+        HeadlessCLI["Node CLI Test Suite\n(tests/verificacion-devnet.ts)"]
         BrowserMCP["Chrome DevTools MCP\n(Read-only observation & Wallet Standard bridge)"]
         HeadlessCLI --> Program
         BrowserMCP --> App
@@ -93,7 +93,7 @@ The on-chain program enforces hierarchical relationships between entities using 
 
 ### Customer Deletion (`eliminar_cliente`)
 1. **Prerequisite:** Account must be registered in `registro.clientes`, and both `cliente.compras == 0` and `cliente.historial.is_empty()` must hold.
-2. **Preflight Rejection:** If active sales exist, preflight simulation rejects the transaction with error `ClienteConVentas (0x1773 / 6003)`. No transaction lands on-chain, and accounts remain unchanged.
+2. **Preflight Safety:** If active sales exist, preflight simulation rejects the transaction with error `ClienteConVentas (0x1773 / 6003)`. The suite observes an RPC `SendTransactionError`, unchanged relevant account snapshots, and unchanged fee-payer balance; therefore it verifies that no transaction landed in the observed run.
 3. **Closure & Rent Refund:** When valid, the instruction closes the `Cliente` PDA, removes its address from `registro.clientes`, and transfers all rent lamports back to the authority (`owner`).
 4. **Counter Preservation:** `registro.id_counter` is **not decremented**, preserving monotonic customer IDs.
 

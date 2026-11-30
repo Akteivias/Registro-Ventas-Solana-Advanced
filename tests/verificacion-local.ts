@@ -35,8 +35,8 @@ function parseLocalRpcUrl(rawUrl: string): string {
 const rpcUrl = parseLocalRpcUrl(process.env.LOCAL_RPC_URL ?? 'http://127.0.0.1:18899');
 const c = new Connection(rpcUrl, 'confirmed');
 const genesis = await c.getGenesisHash();
-assert.notEqual(genesis, DEVNET_GENESIS, 'dia5-local.ts no debe ejecutarse contra Devnet.');
-assert.notEqual(genesis, MAINNET_GENESIS, 'dia5-local.ts no debe ejecutarse contra Mainnet.');
+assert.notEqual(genesis, DEVNET_GENESIS, 'verificacion-local.ts no debe ejecutarse contra Devnet.');
+assert.notEqual(genesis, MAINNET_GENESIS, 'verificacion-local.ts no debe ejecutarse contra Mainnet.');
 const programInfo = await c.getAccountInfo(new PublicKey(REGISTRO_PROGRAM_ADDRESS), 'confirmed');
 assert.equal(programInfo?.executable, true, `Programa ${REGISTRO_PROGRAM_ADDRESS} no esta desplegado/ejecutable en ${rpcUrl}`);
 

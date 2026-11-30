@@ -21,7 +21,7 @@ Automating this in a browser typically involves browser wallet extensions (e.g.,
    * *Pros:* Fast, zero SOL required.
    * *Cons:* Fails to validate real RPC serialization, real compute budgets, actual blockhash expiration, or on-chain program behavior.
 3. **Decoupled Architecture (Node CLI Signing + Chrome DevTools MCP Observation):**
-   * *Pros:* Node CLI (`tests/dia5-devnet.ts --pausar`) manages secure transaction signing and reconciliation; Chrome DevTools MCP attaches to standard local Vite server (`http://127.0.0.1:5173`) to observe public state at checkpoints. For interactive signing, a minimal Wallet Standard bridge coordinates with an external Node signer process.
+   * *Pros:* Node CLI (`tests/verificacion-devnet.ts --pausar`) manages secure transaction signing and reconciliation; Chrome DevTools MCP attaches to standard local Vite server (`http://127.0.0.1:5173`) to observe public state at checkpoints. For interactive signing, a minimal Wallet Standard bridge coordinates with an external Node signer process.
    * *Cons:* Requires coordinated checkpoint pauses rather than a single black-box script.
 
 ## Decision

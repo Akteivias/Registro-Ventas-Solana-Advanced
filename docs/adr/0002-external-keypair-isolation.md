@@ -20,12 +20,12 @@ Deploying and verifying programs on Solana Devnet requires a funded authority ke
 
 ## Decision
 Adopt **Option 3: Mandatory External Filesystem Paths**.
-* `tests/dia5-devnet.ts` and `scripts/desplegar-devnet.mjs` implement `assertExternalPath(rawPath, repoRoot)`:
+* `tests/verificacion-devnet.ts` and `scripts/desplegar-devnet.mjs` implement `assertExternalPath(rawPath, repoRoot)`:
   * Expands `~` to user home.
   * Resolves symlinks and canonical paths.
   * Asserts relative path starts with `..` (strictly external to repo root).
 * `.gitignore` explicitly ignores `*-keypair.json`.
-* `DEVNET_EXPECTED_AUTHORITY` ensures that in `tests/dia5-devnet.ts`, even with a valid external keypair, the test will not broadcast transactions from an unintended public authority (and `scripts/desplegar-devnet.mjs` checks against existing deployment authority and external `DEVNET_PROGRAM_KEYPAIR`).
+* `DEVNET_EXPECTED_AUTHORITY` ensures that in `tests/verificacion-devnet.ts`, even with a valid external keypair, the test will not broadcast transactions from an unintended public authority (and `scripts/desplegar-devnet.mjs` checks against existing deployment authority and external `DEVNET_PROGRAM_KEYPAIR`).
 
 ## Consequences
 * **Positive:**

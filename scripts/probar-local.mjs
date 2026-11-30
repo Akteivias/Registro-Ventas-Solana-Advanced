@@ -198,7 +198,7 @@ async function main() {
   assertCommandAvailable('cargo-build-sbf');
   assertCommandAvailable('anchor');
 
-  const lockfile = resolve(REPO_ROOT, 'tests/fixtures/registro-Cargo.lock');
+  const lockfile = resolve(REPO_ROOT, 'Cargo.lock');
   if (!existsSync(lockfile)) throw new Error(`Falta ${lockfile}`);
   const toolsDir = join(homedir(), '.cache', 'solana', 'v1.57');
   if (!existsSync(toolsDir)) throw new Error(`Falta cache de platform-tools v1.57 en ${toolsDir}`);
@@ -297,10 +297,10 @@ async function main() {
     validatorState = trackChildProcess(validatorProc);
 
     await waitForValidatorReady(rpcUrl, programId, validatorProc, validatorState, { markerPubkey });
-    console.log('4. Ejecutando tests/dia5-local.ts contra el programa compilado...');
+    console.log('4. Ejecutando tests/verificacion-local.ts contra el programa compilado...');
     runSyncOrThrow(
       process.execPath,
-      ['--import', 'tsx', 'tests/dia5-local.ts'],
+      ['--import', 'tsx', 'tests/verificacion-local.ts'],
       workspaceDir,
       { ...process.env, LOCAL_RPC_URL: rpcUrl },
     );
