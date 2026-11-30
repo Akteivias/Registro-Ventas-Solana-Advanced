@@ -24,6 +24,43 @@ El recorrido muestra la validación de montos, una venta y su corrección en Dev
 
 [Ver o descargar el video en MP4](./docs/assets/recorrido-devnet.mp4)
 
+# Taller 1: Solana Agent · Asistente de consulta para el registro de ventas
+
+Este repositorio incluye un **asistente de terminal en lenguaje natural (español)** para consultar el estado del registro de ventas en Solana Devnet utilizando `SolanaAgentKit`, LangChain y LangGraph (`MemorySaver`), conectado a modelos locales de inferencia (LM Studio).
+
+- **Alcance y Seguridad de Claves:** Es estrictamente de **solo lectura**. Genera una identidad efímera en memoria (`Keypair.generate()`) para inicializar el SDK; nunca carga, solicita, persiste ni expone la clave privada de la autoridad del negocio. Su integración expone exclusivamente la herramienta `REGISTRO_RESUMEN_NEGOCIO` y no construye ni emite transacciones on-chain de escritura.
+- **Fixture Público Dedicado en Devnet:**
+  - Negocio: `T1-Agente-20261130-a7k9`
+  - Autoridad pública: `A8dR6DpBnipYr7Rgi3pLA3ARM3sCAocbwvTmcjEfjb8t`
+  - Registro PDA: `GNksNi6GqSKn8rDdmnTYgjTdGcUupLUroUvrREq5BGiG`
+  - Estado comprobado: 5 clientes (Ana, Bruno, Carla, Diego, Elena), 6 ventas activas, **540 unidades comerciales acumuladas** y Ana como mejor cliente única (3 compras).
+- **Unidades Comerciales vs SOL/lamports:** En el contrato on-chain y en las respuestas del asistente, el campo `monto` representa importes o unidades comerciales de los productos vendidos; **nunca representa saldo en criptomoneda SOL ni lamports** (SOL aplica únicamente a comisiones de red y rent-exemption).
+- **Comandos de Verificación y Uso:**
+  - *Verificación pública de solo lectura (sin claves ni fondos):*
+    ```bash
+    cd agente && FIXTURE_NEGOCIO="T1-Agente-20261130-a7k9" DEVNET_AUTHORITY_PUBKEY="A8dR6DpBnipYr7Rgi3pLA3ARM3sCAocbwvTmcjEfjb8t" fnm exec --using=24 npm run verificar:fixture
+    ```
+  - *Consulta directa ground truth (sin IA):*
+    ```bash
+    cd agente && NEGOCIO="T1-Agente-20261130-a7k9" OWNER="A8dR6DpBnipYr7Rgi3pLA3ARM3sCAocbwvTmcjEfjb8t" fnm exec --using=24 npm run prueba
+    ```
+  - *Asistente interactivo en terminal (requiere LM Studio local en `http://localhost:1234/v1`):*
+    ```bash
+    cd agente && NEGOCIO="T1-Agente-20261130-a7k9" OWNER="A8dR6DpBnipYr7Rgi3pLA3ARM3sCAocbwvTmcjEfjb8t" fnm exec --using=24 npm start
+    ```
+
+### Recorrido del Asistente (Walkthrough Taller 1)
+
+El siguiente recorrido en video demuestra la consistencia pública del fixture en tres canales (la interfaz web, el lector directo en JSON y el asistente conversacional con Qwen2.5 7B en LM Studio), finalizando con la comprobación de un registro inexistente (`existe: false`):
+
+![Recorrido del asistente y verificación de fixture en Devnet](./agente/docs/assets/recorrido-taller1.gif)
+
+[Ver o descargar el video del asistente en MP4](./agente/docs/assets/recorrido-taller1.mp4)
+
+- **Documentación Completa y Evidencias:**
+  - Guía detallada del agente: [`agente/README.md`](./agente/README.md)
+  - Registro empírico de pruebas y firmas de aprovisionamiento: [`agente/docs/EVIDENCIAS.md`](./agente/docs/EVIDENCIAS.md)
+
 Puedes comenzar haciendo **Fork** de este repositorio. Incluye una configuración de **GitHub Codespaces** para trabajar sin instalar las herramientas del frontend en tu computadora.
 
 > 📖 Sigue las explicaciones y actividades en el [GitBook de Advanced](https://waylearn.gitbook.io/solana-engineering-track-advanced).
